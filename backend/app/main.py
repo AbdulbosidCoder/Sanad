@@ -21,6 +21,8 @@ logger = logging.getLogger("app.main")
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+    if get_settings().payments_skip_enabled:
+        logger.warning("PAYMENTS_SKIP_ENABLED=true: orders are marked paid without payment")
     for module in ALL_MODULES:
         if module.on_startup is None:
             continue
@@ -38,8 +40,8 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version="0.1.0",
-        docs_url=None if settings.is_prod else f"{API_PREFIX}/docs",
-        openapi_url=None if settings.is_prod else f"{API_PREFIX}/openapi.json",
+        docs_url=None if not settings.docs_enabled else f"{API_PREFIX}/docs",
+        openapi_url=None if not settings.docs_enabled else f"{API_PREFIX}/openapi.json",
         lifespan=lifespan,
     )
     app.add_middleware(

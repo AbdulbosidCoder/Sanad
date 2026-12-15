@@ -16,7 +16,8 @@ dependencies = [
     "argon2-cffi>=23.1",
     "pyjwt[crypto]>=2.10",
     "email-validator>=2.2",
-    "httpx>=0.28",  # outgoing HTTP: translation API
+    "httpx>=0.28",  # outgoing HTTP: translation API, Telegram Gateway
+    "boto3>=1.35",  # S3 / MinIO: signed uploads (media module)
 ]
 
 [project.optional-dependencies]
@@ -60,7 +61,7 @@ strict = true
 plugins = ["pydantic.mypy"]
 
 [[tool.mypy.overrides]]
-module = ["celery.*"]
+module = ["celery.*", "boto3.*", "botocore.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

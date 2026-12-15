@@ -70,6 +70,24 @@ class LoginIn(_In):
     password: Annotated[str, Field(min_length=1, max_length=128)]
 
 
+class PhoneStartIn(_In):
+    phone: Phone
+
+
+class PhoneStartOut(BaseModel):
+    sent_via: Literal["telegram", "console"]
+    expires_in: int = Field(description="seconds the code stays valid")
+    resend_in: int = Field(description="seconds before another code may be requested")
+
+
+class PhoneVerifyIn(_In):
+    phone: Phone
+    code: Annotated[str, StringConstraints(pattern=r"^\d{4,8}$")]
+    # Used only when this phone signs in for the first time (a new account is created).
+    full_name: Name = ""
+    locale: Locale = "uz"
+
+
 class TokenOut(BaseModel):
     """Login result. ``next_step`` is reserved for multi-step login (V3: ``"otp"``);
     while it is null the tokens are final. The refresh token is only in the HttpOnly cookie."""
@@ -79,6 +97,7 @@ class TokenOut(BaseModel):
     expires_in: int
     csrf_token: str = Field(description="Send back as X-CSRF-Token to /auth/refresh and /logout")
     next_step: str | None = None
+    new_user: bool = Field(False, description="true when this sign-in created the account")
 
 
 # ---------------------------------------------------------------- profile

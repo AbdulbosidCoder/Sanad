@@ -97,9 +97,30 @@ class FakeProvider:
             raise InvalidWebhook("bad body") from exc
 
 
+class SkipProvider:
+    """Test launch without payments (``PAYMENTS_SKIP_ENABLED``): the payment succeeds at
+    once and no money moves, so an order goes straight to the seller and the warehouse.
+    Payments made this way stay marked ``provider = 'skip'`` and ``is_test``."""
+
+    code = "skip"
+    is_test = True
+
+    async def create_payment(self, request: PaymentRequest) -> ProviderPayment:
+        return ProviderPayment(f"skip_{secrets.token_hex(12)}", "succeeded")
+
+    async def refund(self, provider_payment_id: str, amount: Decimal) -> ProviderRefund:
+        return ProviderRefund(f"skip_refund_{secrets.token_hex(8)}", "completed")
+
+    def verify_webhook(self, headers: Mapping[str, str], body: bytes) -> ProviderWebhook:
+        raise InvalidWebhook("the skip provider sends no webhooks")
+
+
 def registry() -> dict[str, PaymentProvider]:
     """Providers enabled by configuration. The fake one is off in production."""
+    settings = get_settings()
     providers: dict[str, PaymentProvider] = {}
-    if get_settings().fake_payments_enabled:
+    if settings.payments_skip_enabled:
+        providers["skip"] = SkipProvider()
+    if settings.fake_payments_enabled:
         providers["fake"] = FakeProvider()
     return providers

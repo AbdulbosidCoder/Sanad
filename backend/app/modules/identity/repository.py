@@ -13,6 +13,7 @@ from app.modules.identity.models import (
     Address,
     AuthSession,
     Permission,
+    PhoneCode,
     RefreshToken,
     Role,
     RolePermission,
@@ -49,6 +50,35 @@ async def get_password_credential(db: AsyncSession, user_id: uuid.UUID) -> UserC
         select(UserCredential).where(
             UserCredential.user_id == user_id, UserCredential.type == "password"
         )
+    )
+
+
+async def delete_password_credential(db: AsyncSession, user_id: uuid.UUID) -> None:
+    await db.execute(
+        delete(UserCredential).where(
+            UserCredential.user_id == user_id, UserCredential.type == "password"
+        )
+    )
+
+
+# ---------------------------------------------------------------- phone codes
+
+
+async def latest_phone_code(
+    db: AsyncSession, phone: str, *, lock: bool = False
+) -> PhoneCode | None:
+    stmt = select(PhoneCode).where(PhoneCode.phone == phone).order_by(PhoneCode.created_at.desc())
+    if lock:
+        stmt = stmt.with_for_update()
+    return await db.scalar(stmt.limit(1))
+
+
+async def count_phone_codes_since(db: AsyncSession, phone: str, since: datetime) -> int:
+    return int(
+        await db.scalar(
+            select(func.count()).where(PhoneCode.phone == phone, PhoneCode.created_at >= since)
+        )
+        or 0
     )
 
 

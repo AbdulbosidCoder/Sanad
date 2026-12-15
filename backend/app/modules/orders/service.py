@@ -193,6 +193,12 @@ async def checkout(
     address = await identity.address_snapshot(db, principal.user_id, data.address_id)
     if address is None:
         raise _error("ADDRESS_REQUIRED", "Add a delivery address first", 409)
+    methods = payments.available_providers()
+    method = data.payment_method or (methods[0] if methods else "")
+    if method not in methods:
+        raise _error(
+            "PAYMENT_METHOD_UNAVAILABLE", f"Payment method '{method}' is not available", 400
+        )
     lines = await cart.checkout_lines(db, principal.user_id)
     groups = _group(lines)
 
@@ -205,7 +211,7 @@ async def checkout(
         currency="UZS",
         status="placed",
         payment_status="pending",
-        payment_provider=data.payment_method,
+        payment_provider=method,
         idempotency_key=idempotency_key,
     )
     db.add(order)
@@ -265,7 +271,7 @@ async def checkout(
             amount=order.total,
             currency=order.currency,
             splits=splits,
-            provider_code=data.payment_method,
+            provider_code=method,
             description=f"Order {order.number}",
         )
         await cart.clear_user_cart(db, principal.user_id)
