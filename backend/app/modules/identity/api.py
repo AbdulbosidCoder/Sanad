@@ -26,7 +26,7 @@ from app.core.db import get_session
 from app.core.errors import AppError
 from app.core.modules import module_router
 from app.core.pagination import DEFAULT_LIMIT, MAX_LIMIT, decode_cursor
-from app.core.ratelimit import rate_limit
+from app.core.ratelimit import client_ip, rate_limit
 from app.core.security import tokens_equal
 from app.modules.identity import service
 from app.modules.identity.schemas import (
@@ -39,6 +39,9 @@ from app.modules.identity.schemas import (
     MeOut,
     MeUpdate,
     PasswordChangeIn,
+    PhoneStartIn,
+    PhoneStartOut,
+    PhoneVerifyIn,
     RegisterIn,
     RoleOut,
     SessionOut,
@@ -54,8 +57,9 @@ REFRESH_COOKIE_PATH = "/api/v1/auth"
 
 
 def _client(request: Request) -> service.ClientInfo:
+    ip = client_ip(request)  # the real client behind the proxy (TRUST_PROXY_HEADERS)
     return service.ClientInfo(
-        ip=request.client.host if request.client else None,
+        ip=None if ip == "-" else ip,
         user_agent=request.headers.get("user-agent", ""),
     )
 
@@ -123,6 +127,36 @@ async def login(
 ) -> TokenOut:
     """``login`` is an email or a phone in international format."""
     return _token_out(response, await service.login(db, data, _client(request)))
+
+
+@router.post(
+    "/auth/phone/start",
+    dependencies=[Depends(rate_limit("auth.phone_start", 10, 3600, per="ip"))],
+)
+async def phone_start(
+    data: PhoneStartIn, request: Request, db: AsyncSession = Depends(get_session)
+) -> PhoneStartOut:
+    """Step 1 of sign-in by phone: sends a one-time code to the user's Telegram
+    (Telegram Gateway). The same endpoint serves new and existing users."""
+    return await service.start_phone_login(db, data, _client(request))
+
+
+@router.post(
+    "/auth/phone/verify",
+    dependencies=[Depends(rate_limit("auth.phone_verify", 30, 300, per="ip"))],
+)
+async def phone_verify(
+    data: PhoneVerifyIn,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_session),
+) -> TokenOut:
+    """Step 2: checks the code and signs in. A phone seen for the first time becomes a new
+    customer account (``new_user: true``; ``full_name``/``locale`` are used then)."""
+    tokens, created = await service.verify_phone_login(db, data, _client(request))
+    out = _token_out(response, tokens)
+    out.new_user = created
+    return out
 
 
 @router.post("/auth/refresh", dependencies=[Depends(rate_limit("auth.refresh", 60, 60, per="ip"))])

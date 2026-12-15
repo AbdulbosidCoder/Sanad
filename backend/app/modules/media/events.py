@@ -1,5 +1,5 @@
 """Domain events of the `media` module.
 
-Emits: MediaUploaded
+Emits: nothing
 Listens to: nothing
 """

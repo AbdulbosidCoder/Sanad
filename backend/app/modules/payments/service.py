@@ -64,7 +64,8 @@ def sign_fake_webhook(body: bytes) -> str:
 
 
 def available_providers() -> list[str]:
-    return sorted(registry())
+    """Enabled payment methods; the first one is the default at checkout."""
+    return list(registry())
 
 
 # ---------------------------------------------------------------- payments

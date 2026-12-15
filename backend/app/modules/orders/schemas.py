@@ -22,7 +22,11 @@ class _Out(BaseModel):
 
 class CheckoutIn(_In):
     address_id: uuid.UUID | None = Field(None, description="default address if omitted")
-    payment_method: str = "fake"
+    payment_method: str | None = Field(
+        None,
+        max_length=16,
+        description="one of the preview's payment_methods; omitted = the first of them",
+    )
 
 
 class PreviewGroup(BaseModel):

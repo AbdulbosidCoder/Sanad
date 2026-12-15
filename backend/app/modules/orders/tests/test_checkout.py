@@ -312,3 +312,47 @@ async def test_unpaid_orders_expire(client, market):
     assert order["status"] == "cancelled"
     assert order["payments"][0]["status"] == "cancelled"
     assert await _available(client, m["a"], m["pa"]["variants"][0]["id"]) == (5, 0)
+
+
+@pytest.fixture
+def skip_payments():
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    settings.payments_skip_enabled = True
+    yield
+    settings.payments_skip_enabled = False
+
+
+async def test_skip_payment_sends_the_order_to_sellers_at_once(client, market, skip_payments):
+    """Test launch: no payment step, the order is paid, stock is taken, sellers see it."""
+    m = market
+    await _fill_cart(client, m)
+    preview = (
+        await client.post(f"{API}/checkout/preview", json={}, headers=m["buyer"].auth)
+    ).json()
+    assert preview["payment_methods"][0] == "skip"
+
+    placed = await _checkout(client, m)
+    assert placed["next_step"] == "done"
+    assert placed["payment"]["provider"] == "skip"
+    assert placed["payment"]["status"] == "succeeded"
+    order = (
+        await client.get(f"{API}/orders/{placed['order']['id']}", headers=m["buyer"].auth)
+    ).json()
+    assert order["payment_status"] == "paid"
+    assert await _available(client, m["a"], m["pa"]["variants"][0]["id"]) == (3, 0)
+    assert await _available(client, m["b"], m["pb"]["variants"][0]["id"]) == (2, 0)
+    for shop in (m["a"], m["b"]):
+        parts = (await client.get(f"{API}/seller/orders", headers=shop.headers)).json()
+        assert [p["status"] for p in parts] == ["new"]
+
+
+async def test_unknown_payment_method_is_refused(client, market):
+    m = market
+    await _fill_cart(client, m)
+    r = await client.post(
+        f"{API}/checkout", json={"payment_method": "visa"}, headers={**m["buyer"].auth, **key()}
+    )
+    assert r.status_code == 400
+    assert r.json()["code"] == "ORDERS.PAYMENT_METHOD_UNAVAILABLE"

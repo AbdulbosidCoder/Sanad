@@ -1,8 +1,9 @@
 # Shortcuts for the Docker Compose workflow. Run `make help`.
 COMPOSE_DEV  = docker compose --env-file .env -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.dev.yml
 COMPOSE_PROD = docker compose --env-file .env -f infra/compose/docker-compose.yml -f infra/compose/docker-compose.prod.yml
+COMPOSE_TUNNEL = $(COMPOSE_PROD) -f infra/compose/docker-compose.tunnel.yml
 
-.PHONY: help env up down ps logs migrate seed test lint shell prod-config fe-dev fe-check
+.PHONY: help env up down ps logs migrate seed test lint shell prod-config tunnel-up tunnel-down tunnel-logs fe-dev fe-check
 
 help:          ## Show this help
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-12s %s\n", $$1, $$2}'
@@ -39,6 +40,15 @@ shell:         ## Open a shell in the API container
 
 prod-config:   ## Validate the production compose config
 	$(COMPOSE_PROD) config --quiet
+
+tunnel-up:     ## Production stack behind Cloudflare Tunnel (your domain, HTTPS)
+	$(COMPOSE_TUNNEL) up -d --build
+
+tunnel-down:   ## Stop the tunnel stack (data volumes are kept)
+	$(COMPOSE_TUNNEL) down
+
+tunnel-logs:   ## Follow tunnel stack logs; one service: make tunnel-logs s=cloudflared
+	$(COMPOSE_TUNNEL) logs -f $(s)
 
 fe-dev:        ## Run the three frontend apps locally with hot reload
 	cd frontend && pnpm install && pnpm dev

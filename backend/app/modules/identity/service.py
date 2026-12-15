@@ -6,6 +6,7 @@ This is the module's public interface: other modules may import from here
 
 import asyncio
 import logging
+import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -29,7 +30,15 @@ from app.core.security import (
 )
 from app.modules.audit import service as audit
 from app.modules.identity import repository as repo
-from app.modules.identity.models import Address, AuthSession, RefreshToken, User, UserCredential
+from app.modules.identity.code_senders import CodeNotSent, get_sender
+from app.modules.identity.models import (
+    Address,
+    AuthSession,
+    PhoneCode,
+    RefreshToken,
+    User,
+    UserCredential,
+)
 from app.modules.identity.rbac import CUSTOMER, PERMISSIONS, ROLES, ROLES_BY_CODE
 from app.modules.identity.schemas import (
     AddressIn,
@@ -41,6 +50,9 @@ from app.modules.identity.schemas import (
     MeOut,
     MeUpdate,
     PasswordChangeIn,
+    PhoneStartIn,
+    PhoneStartOut,
+    PhoneVerifyIn,
     RegisterIn,
     RoleOut,
     SessionOut,
@@ -299,6 +311,130 @@ async def login(db: AsyncSession, data: LoginIn, client: ClientInfo) -> IssuedTo
     await db.commit()
     _log("login succeeded", user_id=user.id, ip=client.ip)
     return tokens
+
+
+# ---------------------------------------------------------------- sign-in by phone code
+
+
+CODE_LENGTH = 6
+
+
+def _code_hash(phone: str, code: str) -> str:
+    return hash_token(f"{phone}:{code}")
+
+
+async def start_phone_login(
+    db: AsyncSession, data: PhoneStartIn, client: ClientInfo
+) -> PhoneStartOut:
+    """Sends a one-time code to the phone (through Telegram in production)."""
+    settings = get_settings()
+    now = _now()
+    last = await repo.latest_phone_code(db, data.phone)
+    if last is not None:
+        wait = settings.phone_otp_resend_seconds - (now - last.created_at).total_seconds()
+        if wait > 0:
+            raise AppError(
+                MODULE,
+                "CODE_RESEND_TOO_SOON",
+                f"Wait {int(wait) + 1} s before asking for a new code",
+                status=429,
+                headers={"Retry-After": str(int(wait) + 1)},
+            )
+    sent = await repo.count_phone_codes_since(db, data.phone, now - timedelta(hours=1))
+    if sent >= settings.phone_otp_max_per_hour:
+        raise _error("TOO_MANY_CODES", "Too many codes for this phone, try again later", 429)
+
+    code = f"{secrets.randbelow(10**CODE_LENGTH):0{CODE_LENGTH}d}"
+    sender = get_sender()
+    try:
+        delivery = await sender.send(data.phone, code, settings.phone_otp_ttl_seconds)
+    except CodeNotSent as exc:
+        if exc.reason == "no_telegram":
+            raise _error(
+                "NO_TELEGRAM", "This number has no Telegram account to receive the code", 422
+            ) from exc
+        raise _error("CODE_NOT_SENT", "Could not send the code, try again later", 503) from exc
+    db.add(
+        PhoneCode(
+            id=uuid7(),
+            phone=data.phone,
+            code_hash=_code_hash(data.phone, code),
+            sender=sender.code,
+            provider_request_id=delivery.request_id,
+            expires_at=now + timedelta(seconds=settings.phone_otp_ttl_seconds),
+            ip=client.ip,
+        )
+    )
+    await db.commit()
+    _log("sign-in code sent", phone=data.phone[:-4] + "****", via=sender.code, ip=client.ip)
+    return PhoneStartOut(
+        sent_via=sender.code,
+        expires_in=settings.phone_otp_ttl_seconds,
+        resend_in=settings.phone_otp_resend_seconds,
+    )
+
+
+async def verify_phone_login(
+    db: AsyncSession, data: PhoneVerifyIn, client: ClientInfo
+) -> tuple[IssuedTokens, bool]:
+    """Checks the code and signs in; a phone seen for the first time gets a new customer
+    account. Returns the tokens and whether the account was just created."""
+    settings = get_settings()
+    now = _now()
+    row = await repo.latest_phone_code(db, data.phone, lock=True)
+    if row is None or row.used_at is not None or row.expires_at <= now:
+        raise _error("CODE_EXPIRED", "The code has expired, ask for a new one", 400)
+    if row.attempts >= settings.phone_otp_max_attempts:
+        raise _error("TOO_MANY_ATTEMPTS", "Too many wrong codes, ask for a new one", 429)
+    if not secrets.compare_digest(row.code_hash, _code_hash(data.phone, data.code)):
+        row.attempts += 1
+        await db.commit()
+        _log("sign-in code wrong", phone=data.phone[:-4] + "****", ip=client.ip)
+        raise _error("WRONG_CODE", "Wrong code", 400)
+    row.used_at = now
+
+    user = await repo.find_user_by_phone(db, data.phone)
+    created = False
+    if user is None:
+        role = await repo.get_role_by_code(db, CUSTOMER)
+        if role is None:
+            raise RuntimeError("RBAC catalog is not in the database: restart the API")
+        user = User(
+            id=uuid7(),
+            phone=data.phone,
+            phone_verified=True,
+            full_name=data.full_name,
+            locale=data.locale,
+        )
+        db.add(user)
+        try:
+            await db.flush()
+        except IntegrityError as exc:  # a parallel sign-in created it first
+            await db.rollback()
+            raise _error("CODE_EXPIRED", "Please ask for a new code", 409) from exc
+        await repo.add_user_role(db, user.id, role.id)
+        created = True
+    else:
+        if user.status == "blocked":
+            await db.commit()  # the code is used up anyway
+            raise _error("ACCOUNT_BLOCKED", "This account is blocked", 403)
+        if user.status != "active":
+            await db.commit()
+            raise _error("ACCOUNT_INACTIVE", "This account is not active", 403)
+        if not user.phone_verified:
+            # Whoever typed this phone earlier never proved they own it. The real owner
+            # takes the account over: the old password and every open session stop working.
+            user.phone_verified = True
+            await repo.delete_password_credential(db, user.id)
+            await repo.revoke_sessions(db, user.id, now, "phone_verified")
+    user.failed_login_count = 0
+    user.locked_until = None
+    user.last_login_at = now
+    tokens = _open_session(db, user, client)
+    await db.commit()
+    _log("phone sign-in", user_id=user.id, new=created, ip=client.ip)
+    await get_sender().confirmed(row.provider_request_id, data.code)
+    return tokens, created
 
 
 _SESSION_ENDED = "Session ended, sign in again"

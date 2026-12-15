@@ -1,0 +1,28 @@
+# Cloudflare Tunnel: the site is reachable at your domain over HTTPS without opening ports
+# or managing certificates. cloudflared connects out to Cloudflare; Cloudflare terminates
+# TLS and sends requests through the tunnel to the proxy. Use with the prod file:
+#   make tunnel-up   (see docs/deploy/cloudflare-tunnel.md)
+# In the Cloudflare dashboard the tunnel's public hostname points to: http://proxy:80
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:2025.11.1
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in .env}
+    restart: unless-stopped
+    depends_on:
+      proxy: {condition: service_healthy}
+    networks:
+      # nginx trusts CF-Connecting-IP only from this address (infra/docker/nginx/default.conf).
+      tunnel: {ipv4_address: 10.250.0.10}
+
+  proxy:
+    # Not published on the server's public interface: only the tunnel (and the server itself,
+    # for checks) reaches it, so nobody can bypass Cloudflare or fake CF-Connecting-IP.
+    ports: !override ["127.0.0.1:${HTTP_PORT:-80}:80"]
+    networks: [public, app, tunnel]
+
+networks:
+  tunnel:
+    ipam:
+      config: [{subnet: 10.250.0.0/24}]

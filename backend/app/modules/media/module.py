@@ -5,10 +5,10 @@ from app.modules.media.api import router
 
 MODULE = ModuleInfo(
     name="media",
-    summary="Загрузка файлов в S3: presigned URL, проверка типа, ресайз изображений.",
+    summary="Фото в S3 (MinIO): подписанная загрузка из браузера, проверка типа и размера.",
     router=router,
     depends_on=(),
-    emits=("MediaUploaded",),
+    emits=(),
     listens_to=(),
-    tables=("media_files",),
+    tables=(),
 )
